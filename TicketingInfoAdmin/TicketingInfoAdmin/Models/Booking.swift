@@ -1,9 +1,12 @@
 import Foundation
 
-// MARK: - Booking Record Model
+// MARK: - Booking
+
 public struct Booking: Codable, Identifiable, Equatable {
     public let id: String
-    public let PNR: String
+    /// Renamed from `PNR`. Swift API Design Guidelines call for lowerCamelCase on
+    /// properties regardless of the term's origin as an acronym. (Audit L-1.)
+    public let pnr: String
     public let customerName: String
     public let customerEmail: String
     public let serviceType: ServiceType
@@ -11,15 +14,18 @@ public struct Booking: Codable, Identifiable, Equatable {
     public let destination: String
     public let departureDate: Date
     public let returnDate: Date?
-    public let totalAmount: Double
-    public let commissionAmount: Double
+    /// `Decimal`, not `Double`. Binary floating point cannot represent decimal
+    /// currency exactly, and this value is summed into a revenue total.
+    public let totalAmount: Decimal
+    public let commissionAmount: Decimal
+    public let currencyCode: String
     public let status: BookingStatus
     public let bookingChannel: String
     public let createdAt: Date
-    
+
     public init(
         id: String = UUID().uuidString,
-        PNR: String,
+        pnr: String,
         customerName: String,
         customerEmail: String,
         serviceType: ServiceType,
@@ -27,14 +33,15 @@ public struct Booking: Codable, Identifiable, Equatable {
         destination: String,
         departureDate: Date,
         returnDate: Date? = nil,
-        totalAmount: Double,
-        commissionAmount: Double,
-        status: BookingStatus = .confirmed,
-        bookingChannel: String = "Travel Desk Direct",
+        totalAmount: Decimal,
+        commissionAmount: Decimal,
+        currencyCode: String = "USD",
+        status: BookingStatus,
+        bookingChannel: String,
         createdAt: Date = Date()
     ) {
         self.id = id
-        self.PNR = PNR
+        self.pnr = pnr
         self.customerName = customerName
         self.customerEmail = customerEmail
         self.serviceType = serviceType
@@ -44,6 +51,7 @@ public struct Booking: Codable, Identifiable, Equatable {
         self.returnDate = returnDate
         self.totalAmount = totalAmount
         self.commissionAmount = commissionAmount
+        self.currencyCode = currencyCode
         self.status = status
         self.bookingChannel = bookingChannel
         self.createdAt = createdAt
@@ -56,9 +64,23 @@ public enum BookingStatus: String, Codable, CaseIterable {
     case completed = "Completed"
     case cancelled = "Cancelled"
     case refunded = "Refunded"
+
+    /// Icon so status is legible without colour. The audited list rendered every
+    /// booking's status in green regardless of value — a cancelled booking looked
+    /// identical to a confirmed one. (Audit §9.)
+    public var symbolName: String {
+        switch self {
+        case .pendingPayment: return "clock.fill"
+        case .confirmed: return "checkmark.seal.fill"
+        case .completed: return "checkmark.circle.fill"
+        case .cancelled: return "xmark.circle.fill"
+        case .refunded: return "arrow.uturn.backward.circle.fill"
+        }
+    }
 }
 
-// MARK: - Call Click Telemetry Model
+// MARK: - Call click telemetry
+
 public struct CallClick: Codable, Identifiable, Equatable {
     public let id: String
     public let phoneNumber: String
@@ -67,14 +89,14 @@ public struct CallClick: Codable, Identifiable, Equatable {
     public let location: String
     public let isConvertedToLead: Bool
     public let timestamp: Date
-    
+
     public init(
         id: String = UUID().uuidString,
-        phoneNumber: String = "+1 (707) 781-5595",
+        phoneNumber: String,
         pageUrl: String,
         userAgent: String,
         location: String,
-        isConvertedToLead: Bool = false,
+        isConvertedToLead: Bool,
         timestamp: Date = Date()
     ) {
         self.id = id

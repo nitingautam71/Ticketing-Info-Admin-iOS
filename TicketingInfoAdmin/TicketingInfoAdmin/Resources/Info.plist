@@ -11,37 +11,101 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundleDisplayName</key>
 	<string>Ticketing Admin</string>
 	<key>CFBundlePackageType</key>
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+
+	<!--
+		Usage descriptions.
+
+		NSCameraUsageDescription and NSPhotoLibraryUsageDescription have been
+		REMOVED. The audited plist declared both, but the only control that would
+		have used them — the "Scan Passport / Ticket" button — set a state
+		variable with nothing bound to it and did nothing. (Audit M-3.)
+		Declaring permissions an app never exercises is both a review flag and a
+		needless trust cost with the user. Reinstate them alongside a real
+		VisionKit implementation.
+	-->
 	<key>NSFaceIDUsageDescription</key>
-	<string>Authenticate securely using Face ID to unlock your Ticketing-Info.org Admin Dashboard.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Capture passport, visa, and ticket documents for instant customer booking attachment.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Select images and travel document scans from your photo library.</string>
-	<key>NSUserActivityTypes</key>
-	<array>
-		<string>AdminLiveActivityAttributes</string>
-	</array>
+	<string>Face ID unlocks your saved admin session without re-entering your password.</string>
+
+	<!--
+		Background modes.
+
+		"fetch" has been REMOVED. It was declared with no BGTaskScheduler
+		registration and no performFetchWithCompletionHandler implementation
+		anywhere in the codebase. Declaring an unused background mode is a
+		Guideline 2.5.4 rejection and, on a non-App-Store build, simply wastes
+		system resources. (Audit H-4.)
+
+		"remote-notification" is retained because PushNotificationManager now
+		registers a device token with the backend and AppDelegate implements
+		didReceiveRemoteNotification. Remove it too if silent push is not used.
+	-->
 	<key>UIBackgroundModes</key>
 	<array>
-		<string>fetch</string>
 		<string>remote-notification</string>
 	</array>
+
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
+
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+
+	<!--
+		Portrait only.
+
+		The audited plist declared landscape support on iPhone, but no view
+		adapted to it — the login screen and dashboard were laid out for portrait
+		only. Declaring an orientation the UI does not handle produces a broken
+		experience rather than a feature. (Audit §8.)
+		iPad retains all orientations, as required for that idiom.
+	-->
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+
+	<!--
+		No NSAppTransportSecurity exception dictionary is present, and none should
+		be added. ATS defaults enforce HTTPS with TLS 1.2 minimum, which is what
+		this app requires.
+	-->
+
+	<!--
+		Encryption export compliance. The app uses only standard HTTPS and
+		platform cryptography, which is exempt. Declaring this here avoids being
+		asked on every single upload.
+	-->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+
+	<!--
+		NSUserActivityTypes has been REMOVED. It listed
+		"AdminLiveActivityAttributes", which is a Live Activity attributes type,
+		not a user activity type — a category error. The Live Activity manager it
+		referred to was never called from anywhere and has been deleted along with
+		it. (Audit M-2.)
+	-->
 </dict>
 </plist>

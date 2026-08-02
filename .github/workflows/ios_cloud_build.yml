@@ -1,55 +1,442 @@
-name: iOS Native Admin Cloud Build & TestFlight Deployment
+# iOS build and test.
+#
+# Renamed from "Cloud Build & TestFlight Deployment" — the old workflow could do
+# neither. It packaged a *simulator* .app into a file named .ipa, which cannot be
+# installed on a device or accepted by TestFlight, and it used `xcodebuild build`
+# rather than `archive` + `-exportArchive` with no ExportOptions.plist. (Audit C-8.)
+#
+# All 7 runs of the previous workflow failed. Root cause was not determinable from
+# outside, so every step below prints diagnostics and `set -o pipefail` is used
+# throughout — the next failure should identify itself.
+
+name: iOS Build & Test
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
+    inputs:
+      distribute:
+        description: "Also build a signed ad-hoc IPA for OTA install"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SCHEME: TicketingInfoAdmin
+  PROJECT: TicketingInfoAdmin.xcodeproj
 
 jobs:
-  build-and-export-ipa:
-    name: Build Native iOS App (.ipa)
+  build-and-test:
+    name: Build & Test (Simulator)
     runs-on: macos-14
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout Codebase
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Environment diagnostics
+        run: |
+          set -o pipefail
+          echo "::group::Toolchain"
+          sw_vers
+          xcodebuild -version
+          echo "Selected Xcode: $(xcode-select -p)"
+          swift --version
+          echo "::endgroup::"
+          echo "::group::Available SDKs"
+          xcodebuild -showsdks
+          echo "::endgroup::"
+          echo "::group::Available simulators"
+          xcrun simctl list devices available | head -40
+          echo "::endgroup::"
+
+      - name: Install XcodeGen
+        run: |
+          set -o pipefail
+          # `brew install xcodegen` was the previous approach. Several of the
+          # failing runs died in 12-21s, which is too fast to have completed a
+          # Homebrew install — so this step is a prime suspect. Mint/brew are
+          # both slow and flaky on runners; the release binary is neither.
+          XCODEGEN_VERSION="2.42.0"
+          curl -fsSL -o xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q xcodegen.zip
+          sudo mkdir -p /usr/local/bin
+          sudo cp -r xcodegen/bin/xcodegen /usr/local/bin/
+          sudo cp -r xcodegen/share /usr/local/share 2>/dev/null || true
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          set -o pipefail
+          echo "::group::Spec"
+          cat project.yml
+          echo "::endgroup::"
+          xcodegen generate --spec project.yml
+          echo "::group::Generated targets"
+          xcodebuild -list -project "$PROJECT"
+          echo "::endgroup::"
+
+      - name: Verify Info.plist survived generation
+        run: |
+          set -o pipefail
+          # The previous spec declared both an `info:` block and INFOPLIST_FILE
+          # pointing at the same path, so xcodegen overwrote the handcrafted
+          # Info.plist on every run. This asserts that is no longer happening.
+          PLIST="TicketingInfoAdmin/TicketingInfoAdmin/Resources/Info.plist"
+          echo "::group::Info.plist"
+          plutil -p "$PLIST"
+          echo "::endgroup::"
+          if ! plutil -p "$PLIST" | grep -q "NSFaceIDUsageDescription"; then
+            echo "::error::Info.plist was clobbered during project generation."
+            exit 1
+          fi
+          echo "Info.plist intact."
+
+      - name: Resolve simulator destination
+        id: destination
+        run: |
+          set -o pipefail
+          # Pinning a device name (e.g. "iPhone 16") breaks whenever the runner
+          # image changes its installed simulators. This picks whatever iPhone
+          # simulator actually exists.
+          #
+          # Implemented with jq rather than an inline Python heredoc: multi-line
+          # scripts embedded in a YAML block scalar must stay indented, and an
+          # unindented line silently terminates the block and produces invalid
+          # YAML. jq is preinstalled on GitHub macOS runners.
+          xcrun simctl list devices available --json > devices.json
+
+          UDID=$(jq -r '
+            .devices
+            | to_entries
+            | map(select(.key | test("iOS")))
+            | sort_by(.key) | reverse
+            | .[].value[]
+            | select(.isAvailable == true and (.name | test("iPhone")))
+            | .udid
+          ' devices.json | head -1)
+
+          if [ -z "$UDID" ]; then
+            echo "::error::No available iPhone simulator found on this runner."
+            jq -r '.devices | keys[]' devices.json
+            exit 1
+          fi
+
+          echo "Using simulator UDID: $UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Build (Debug, simulator)
+        run: |
+          set -o pipefail
+          # `tee` cannot create intermediate directories; without this the build
+          # step fails on its own logging rather than on the build.
+          mkdir -p build
+          xcodebuild build-for-testing \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "id=${{ steps.destination.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            | tee build/build.log
+
+      - name: Run tests
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -destination "id=${{ steps.destination.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build/test.log
+
+      - name: Surface compiler warnings
+        if: always()
+        run: |
+          echo "::group::Warnings"
+          grep -E "warning:" build/build.log | sort -u || echo "No warnings."
+          echo "::endgroup::"
+          COUNT=$(grep -cE "warning:" build/build.log || true)
+          echo "Total warnings: ${COUNT:-0}"
+
+      - name: Upload logs and test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-and-results
+          path: |
+            build/*.log
+            build/TestResults.xcresult
+          retention-days: 14
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Distribution archive.
+  #
+  # Produces a signed ad-hoc IPA plus an itms-services manifest for over-the-air
+  # install. See docs/DISTRIBUTION.md for the full setup.
+  #
+  # MANUAL TRIGGER ONLY — this never runs on push. Distribution is a deliberate
+  # act, and the app currently cannot authenticate anyone (no backend), so an
+  # installed build would be misleading. Run it from the Actions tab once the
+  # backend is wired.
+  #
+  # Required repository secrets:
+  #   APPLE_TEAM_ID, BUILD_CERTIFICATE_BASE64, P12_PASSWORD,
+  #   PROVISIONING_PROFILE_BASE64, KEYCHAIN_PASSWORD, OTA_BASE_URL
+  # ───────────────────────────────────────────────────────────────────────────
+  archive-for-distribution:
+    name: Archive & Export IPA (ad-hoc OTA)
+    runs-on: macos-14
+    needs: build-and-test
+    if: github.event_name == 'workflow_dispatch' && inputs.distribute
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          set -o pipefail
+          XCODEGEN_VERSION="2.42.0"
+          curl -fsSL -o xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q xcodegen.zip
+          sudo cp -r xcodegen/bin/xcodegen /usr/local/bin/
 
-      - name: Generate Xcode Project (.xcodeproj)
+      - name: Import signing assets
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -o pipefail
+          CERT_PATH=$RUNNER_TEMP/build_certificate.p12
+          PROFILE_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
+          echo -n "$PROVISIONING_PROFILE_BASE64" | base64 --decode -o "$PROFILE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$P12_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp "$PROFILE_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
+
+      - name: Generate project
         run: xcodegen generate --spec project.yml
 
-      - name: Create Build Directories
-        run: mkdir -p build/ipa
-
-      - name: Build iOS Application Package (.app)
+      - name: Archive
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          xcodebuild build \
-            -project "TicketingInfoAdmin.xcodeproj" \
-            -scheme "TicketingInfoAdmin" \
-            -destination 'generic/platform=iOS Simulator' \
+          set -o pipefail
+          mkdir -p build
+          # generic/platform=iOS — a DEVICE destination. The previous workflow
+          # used 'generic/platform=iOS Simulator', which is why its artifact
+          # could never be installed anywhere. (Audit C-8.)
+          xcodebuild archive \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
             -configuration Release \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            COMPILER_INDEX_STORE_ENABLE=NO
+            -destination 'generic/platform=iOS' \
+            -archivePath build/TicketingInfoAdmin.xcarchive \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            | tee build/archive.log
 
-      - name: Package iOS Bundle into .ipa Artifact
+      - name: Write ExportOptions.plist
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          mkdir -p build/ipa/Payload
-          cp -r build/DerivedData/Build/Products/Release-iphonesimulator/TicketingInfoAdmin.app build/ipa/Payload/
-          cd build/ipa
-          zip -r TicketingInfoAdmin.ipa Payload
-          rm -rf Payload
-          echo "Successfully created downloadable TicketingInfoAdmin.ipa"
+          # method: ad-hoc for internal distribution. Use 'enterprise' for an
+          # Apple Developer Enterprise Program account, or 'app-store-connect'
+          # for TestFlight.
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>ad-hoc</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>compileBitcode</key>
+            <false/>
+            <key>uploadSymbols</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
 
-      - name: Upload Downloadable iOS .ipa Artifact
+      - name: Export IPA
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath build/TicketingInfoAdmin.xcarchive \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -exportPath build/ipa \
+            | tee build/export.log
+
+      - name: Verify the IPA is a device build
+        run: |
+          set -o pipefail
+          # Guards against silently regressing to a simulator artifact.
+          IPA=$(find build/ipa -name "*.ipa" | head -1)
+          [ -n "$IPA" ] || { echo "::error::No .ipa produced."; exit 1; }
+
+          unzip -q -o "$IPA" -d build/ipa-check
+          BINARY=$(find build/ipa-check/Payload -type f -perm +111 \
+            -path "*.app/*" ! -name "*.dylib" | head -1)
+
+          echo "Binary: $BINARY"
+          lipo -info "$BINARY"
+
+          if lipo -info "$BINARY" | grep -qi "x86_64"; then
+            echo "::error::IPA contains a simulator (x86_64) slice — not installable."
+            exit 1
+          fi
+          codesign -dv --verbose=4 "$(dirname "$BINARY")" 2>&1 | head -20
+          echo "Device build verified."
+
+      - name: Generate OTA manifest
+        env:
+          OTA_BASE_URL: ${{ secrets.OTA_BASE_URL }}
+        run: |
+          set -o pipefail
+          # itms-services manifest. iOS fetches this, then downloads the IPA from
+          # the URL inside it.
+          #
+          # Both URLs MUST be HTTPS with a publicly trusted certificate — a
+          # self-signed cert fails with a generic "Cannot connect" and no useful
+          # diagnostic. OTA_BASE_URL is the directory both files will be served
+          # from, with no trailing slash.
+          if [ -z "$OTA_BASE_URL" ]; then
+            echo "::error::OTA_BASE_URL secret is not set. See docs/DISTRIBUTION.md."
+            exit 1
+          fi
+
+          IPA_NAME=$(basename "$(find build/ipa -name '*.ipa' | head -1)")
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            build/TicketingInfoAdmin.xcarchive/Products/Applications/TicketingInfoAdmin.app/Info.plist)
+
+          cat > build/ipa/manifest.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>items</key>
+            <array>
+              <dict>
+                <key>assets</key>
+                <array>
+                  <dict>
+                    <key>kind</key>
+                    <string>software-package</string>
+                    <key>url</key>
+                    <string>${OTA_BASE_URL}/${IPA_NAME}</string>
+                  </dict>
+                </array>
+                <key>metadata</key>
+                <dict>
+                  <key>bundle-identifier</key>
+                  <string>org.ticketing-info.admin</string>
+                  <key>bundle-version</key>
+                  <string>${VERSION}</string>
+                  <key>kind</key>
+                  <string>software</string>
+                  <key>title</key>
+                  <string>Ticketing Admin</string>
+                </dict>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          EOF
+
+          plutil -lint build/ipa/manifest.plist
+
+          # Landing page. Must itself be served over HTTPS or Safari refuses the
+          # itms-services handoff.
+          cat > build/ipa/index.html <<EOF
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Install Ticketing Admin</title>
+            <style>
+              body { font-family: -apple-system, system-ui, sans-serif;
+                     max-width: 30rem; margin: 3rem auto; padding: 0 1.5rem;
+                     line-height: 1.5; color: #1c1c1e; }
+              .btn { display: block; text-align: center; background: #ff8000;
+                     color: #fff; text-decoration: none; padding: 1rem;
+                     border-radius: 0.75rem; font-weight: 600; margin: 2rem 0; }
+              .note { background: #fff4e5; border-left: 4px solid #ff8000;
+                      padding: 1rem; border-radius: 0.5rem; font-size: 0.9rem; }
+              code { background: #f2f2f7; padding: 0.1rem 0.3rem; border-radius: 4px; }
+            </style>
+          </head>
+          <body>
+            <h1>Ticketing Admin</h1>
+            <p>Version ${VERSION} — internal ad-hoc build.</p>
+            <a class="btn" href="itms-services://?action=download-manifest&amp;url=${OTA_BASE_URL}/manifest.plist">
+              Install on this iPhone
+            </a>
+            <div class="note">
+              <strong>Open this page in Safari on the iPhone itself.</strong>
+              Other browsers cannot hand off to the installer.
+              <br><br>
+              Your device UDID must already be registered in the provisioning
+              profile, or the install will fail with "Unable to Install".
+              <br><br>
+              After installing, approve the developer in
+              <code>Settings &rsaquo; General &rsaquo; VPN &amp; Device Management</code>.
+            </div>
+          </body>
+          </html>
+          EOF
+
+          echo "Install URL: ${OTA_BASE_URL}/index.html"
+          echo "### OTA install ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "Upload \`build/ipa/\` contents to \`${OTA_BASE_URL}\`, then open" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${OTA_BASE_URL}/index.html\` in Safari **on the iPhone**." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA and OTA assets
         uses: actions/upload-artifact@v4
         with:
-          name: TicketingInfoAdmin-iOS-App-Build
-          path: build/ipa/TicketingInfoAdmin.ipa
+          name: TicketingInfoAdmin-ota
+          path: |
+            build/ipa/*.ipa
+            build/ipa/manifest.plist
+            build/ipa/index.html
           retention-days: 30
+
+      - name: Clean up keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true
+          rm -f ~/Library/MobileDevice/Provisioning\ Profiles/build_pp.mobileprovision || true

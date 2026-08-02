@@ -1,114 +1,175 @@
-import Foundation
 import Combine
+import Foundation
 import SwiftUI
 
 @MainActor
 public final class LiveMonitoringViewModel: ObservableObject {
-    @Published public private(set) var activeVisitors: [LiveVisitor] = []
-    @Published public private(set) var totalActiveCount: Int = 0
-    @Published public private(set) var topLocations: [String: Int] = [:]
-    @Published public private(set) var topPages: [String: Int] = [:]
+
+    @Published public private(set) var state: LoadState<[LiveVisitor]> = .idle
+    @Published public private(set) var lastUpdated: Date?
+    @Published public private(set) var isShowingSampleData = false
+
     @Published public var selectedFilter: VisitorFilter = .all
-    @Published public var searchQuery: String = ""
-    
-    private var timer: Timer?
-    
+    @Published public var searchQuery = ""
+
+    private let repository: AdminRepository
+    private var pollingTask: Task<Void, Never>?
+    private let pollingInterval: Duration = .seconds(15)
+
     public enum VisitorFilter: String, CaseIterable, Identifiable {
         case all = "All Active"
         case desktop = "Desktop"
         case mobile = "Mobile"
+        case tablet = "Tablet"
         case activeInquirers = "Inquirers"
-        
+
         public var id: String { rawValue }
     }
-    
-    public init() {
-        loadMockLiveTelemetry()
-        startLiveStream()
+
+    public init(repository: AdminRepository? = nil) {
+        self.repository = repository ?? RepositoryFactory.make()
+
+        #if DEBUG
+        self.isShowingSampleData = (self.repository is SampleAdminRepository)
+        #endif
     }
-    
+
     deinit {
-        timer?.invalidate()
+        pollingTask?.cancel()
     }
-    
-    public func startLiveStream() {
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.updateLiveVisitors()
+
+    // MARK: - Loading
+
+    public func load() async {
+        if state.value == nil { state = .loading }
+        await refresh()
+    }
+
+    public func refresh() async {
+        do {
+            let visitors = try await repository.fetchLiveVisitors()
+            state = .loaded(visitors)
+            lastUpdated = Date()
+        } catch let error as APIError {
+            state = .failed(error.localizedDescription, isRetryable: error.isRetryable)
+        } catch {
+            state = .failed(error.localizedDescription, isRetryable: true)
+        }
+    }
+
+    // MARK: - Polling lifecycle
+
+    public func startPolling() {
+        stopPolling()
+        pollingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: self?.pollingInterval ?? .seconds(15))
+                guard !Task.isCancelled, let self else { return }
+                guard NetworkMonitor.shared.isConnected,
+                      !NetworkMonitor.shared.shouldDeferNonEssentialTraffic else { continue }
+                await self.refresh()
             }
         }
     }
-    
-    public func loadMockLiveTelemetry() {
-        self.activeVisitors = [
-            LiveVisitor(ipAddress: "172.56.21.90", country: "United States", countryCode: "US", state: "California", city: "San Francisco", device: "iPhone 16 Pro", os: "iOS 18.2", browser: "Safari", referralSource: "Google Search", currentPage: "/flights/cheap-flights-to-london", entryPage: "/", timeOnPageSeconds: 142, totalSessionDurationSeconds: 310, scrollDepthPercentage: 92, activeAction: .callButtonClicked),
-            LiveVisitor(ipAddress: "98.210.14.33", country: "United States", countryCode: "US", state: "New York", city: "New York City", device: "MacBook Pro", os: "macOS Sequoia", browser: "Chrome 131", referralSource: "Direct Link", currentPage: "/cruises/caribbean-deals", entryPage: "/cruises", timeOnPageSeconds: 88, totalSessionDurationSeconds: 240, scrollDepthPercentage: 78, activeAction: .quoteSubmitted),
-            LiveVisitor(ipAddress: "64.102.8.12", country: "United States", countryCode: "US", state: "Texas", city: "Austin", device: "iPad Air", os: "iPadOS 18.1", browser: "Safari", referralSource: "Bing Ads", currentPage: "/hotels/miami-beach-luxury", entryPage: "/hotels", timeOnPageSeconds: 45, totalSessionDurationSeconds: 110, scrollDepthPercentage: 60),
-            LiveVisitor(ipAddress: "192.168.1.100", country: "Canada", countryCode: "CA", state: "Ontario", city: "Toronto", device: "Google Pixel 9", os: "Android 15", browser: "Chrome 130", referralSource: "Facebook Ads", currentPage: "/visas/us-tourist-visa-guide", entryPage: "/visas", timeOnPageSeconds: 215, totalSessionDurationSeconds: 420, scrollDepthPercentage: 98, activeAction: .visaCheckerUsed)
-        ]
-        recalculateStats()
+
+    public func stopPolling() {
+        pollingTask?.cancel()
+        pollingTask = nil
     }
-    
-    public func updateLiveVisitors() {
-        var updated = activeVisitors
-        if let first = updated.first {
-            let newTime = first.timeOnPageSeconds + 3
-            updated[0] = LiveVisitor(
-                id: first.id,
-                ipAddress: first.ipAddress,
-                country: first.country,
-                countryCode: first.countryCode,
-                state: first.state,
-                city: first.city,
-                device: first.device,
-                os: first.os,
-                browser: first.browser,
-                referralSource: first.referralSource,
-                currentPage: first.currentPage,
-                entryPage: first.entryPage,
-                timeOnPageSeconds: newTime,
-                totalSessionDurationSeconds: first.totalSessionDurationSeconds + 3,
-                scrollDepthPercentage: min(100, first.scrollDepthPercentage + 1),
-                activeAction: first.activeAction
-            )
-        }
-        self.activeVisitors = updated
-        recalculateStats()
+
+    // MARK: - Derived data
+
+    private var visitors: [LiveVisitor] { state.value ?? [] }
+
+    public var totalActiveCount: Int { visitors.count }
+
+    public var topLocations: [(location: String, count: Int)] {
+        Dictionary(grouping: visitors, by: \.displayLocation)
+            .map { (location: $0.key, count: $0.value.count) }
+            .sorted { ($0.count, $1.location) > ($1.count, $0.location) }
     }
-    
-    private func recalculateStats() {
-        self.totalActiveCount = activeVisitors.count
-        var locs: [String: Int] = [:]
-        var pgs: [String: Int] = [:]
-        
-        for v in activeVisitors {
-            let loc = "\(v.city), \(v.state)"
-            locs[loc, default: 0] += 1
-            pgs[v.currentPage, default: 0] += 1
-        }
-        self.topLocations = locs
-        self.topPages = pgs
+
+    public var topPages: [(page: String, count: Int)] {
+        Dictionary(grouping: visitors, by: \.currentPage)
+            .map { (page: $0.key, count: $0.value.count) }
+            .sorted { ($0.count, $1.page) > ($1.count, $0.page) }
     }
-    
+
+    public var distinctCityCount: Int {
+        Set(visitors.map(\.displayLocation)).count
+    }
+
+    /// Filtering now uses the server-supplied `deviceCategory`.
+    ///
+    /// The audited implementation inferred category by substring-matching a
+    /// free-text device name — `device.contains("Mac") || device.contains("Windows")`
+    /// for desktop. An iPad, a Linux desktop, or any unrecognised device string
+    /// matched no filter and silently vanished from every view except "All".
     public var filteredVisitors: [LiveVisitor] {
-        activeVisitors.filter { visitor in
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = trimmed.lowercased()
+
+        return visitors.filter { visitor in
             let matchesFilter: Bool
             switch selectedFilter {
-            case .all: matchesFilter = true
-            case .desktop: matchesFilter = visitor.device.contains("Mac") || visitor.device.contains("Windows")
-            case .mobile: matchesFilter = visitor.device.contains("iPhone") || visitor.device.contains("Android") || visitor.device.contains("Pixel")
-            case .activeInquirers: matchesFilter = visitor.activeAction != nil
+            case .all:
+                matchesFilter = true
+            case .desktop:
+                matchesFilter = visitor.deviceCategory == .desktop
+            case .mobile:
+                matchesFilter = visitor.deviceCategory == .mobile
+            case .tablet:
+                matchesFilter = visitor.deviceCategory == .tablet
+            case .activeInquirers:
+                matchesFilter = visitor.activeAction != nil
             }
-            
-            if searchQuery.isEmpty { return matchesFilter }
-            let q = searchQuery.lowercased()
-            return matchesFilter && (
-                visitor.ipAddress.lowercased().contains(q) ||
-                visitor.city.lowercased().contains(q) ||
-                visitor.currentPage.lowercased().contains(q) ||
-                visitor.country.lowercased().contains(q)
-            )
+
+            guard matchesFilter else { return false }
+            guard !query.isEmpty else { return true }
+
+            return visitor.ipAddress.lowercased().contains(query)
+                || visitor.city.lowercased().contains(query)
+                || visitor.state.lowercased().contains(query)
+                || visitor.country.lowercased().contains(query)
+                || visitor.currentPage.lowercased().contains(query)
+                || visitor.referralSource.lowercased().contains(query)
+        }
+    }
+
+    /// Distinguishes "no visitors at all" from "none match your filter", so the
+    /// empty state can say something useful instead of showing a blank list.
+    public var emptyStateReason: EmptyStateReason? {
+        guard case .loaded = state else { return nil }
+        if visitors.isEmpty { return .noVisitors }
+        if filteredVisitors.isEmpty { return .noMatches }
+        return nil
+    }
+
+    public enum EmptyStateReason {
+        case noVisitors
+        case noMatches
+
+        public var title: String {
+            switch self {
+            case .noVisitors: return "No active visitors"
+            case .noMatches: return "No matching visitors"
+            }
+        }
+
+        public var message: String {
+            switch self {
+            case .noVisitors:
+                return "Nobody is browsing the site right now. This view updates automatically."
+            case .noMatches:
+                return "Try a different search term or filter."
+            }
+        }
+
+        public var symbolName: String {
+            switch self {
+            case .noVisitors: return "person.slash"
+            case .noMatches: return "magnifyingglass"
+            }
         }
     }
 }

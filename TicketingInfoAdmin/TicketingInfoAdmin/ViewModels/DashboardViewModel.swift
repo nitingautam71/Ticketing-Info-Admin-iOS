@@ -1,100 +1,143 @@
-import Foundation
 import Combine
+import Foundation
 import SwiftUI
+
+/// Generic load state, so views can render loading, empty, error and loaded
+/// distinctly. The audited app had no error path at all — `isLoading` was set
+/// true and false inside the same synchronous function, and failure was
+/// impossible because nothing could fail. (Audit §8, M-16.)
+public enum LoadState<Value>: Equatable where Value: Equatable {
+    case idle
+    case loading
+    case loaded(Value)
+    case failed(String, isRetryable: Bool)
+
+    public var value: Value? {
+        if case .loaded(let value) = self { return value }
+        return nil
+    }
+
+    public var isLoading: Bool {
+        if case .loading = self { return true }
+        return false
+    }
+
+    public var errorMessage: String? {
+        if case .failed(let message, _) = self { return message }
+        return nil
+    }
+}
 
 @MainActor
 public final class DashboardViewModel: ObservableObject {
-    @Published public private(set) var metrics: DashboardMetrics = DashboardMetrics()
+
+    @Published public private(set) var metricsState: LoadState<DashboardMetrics> = .idle
     @Published public private(set) var recentLeads: [Lead] = []
     @Published public private(set) var recentBookings: [Booking] = []
     @Published public private(set) var recentCalls: [CallClick] = []
-    @Published public var isLoading: Bool = false
-    @Published public var isRefreshing: Bool = false
-    @Published public var lastUpdatedText: String = "Just now"
-    
-    private var timer: Timer?
-    
-    public init() {
-        fetchDashboardData()
-        startLiveRefreshTimer()
+    @Published public private(set) var lastUpdated: Date?
+
+    /// Drives a visible "sample data" banner so an operator can never mistake
+    /// fixtures for measurements. The audited build gave no such signal.
+    @Published public private(set) var isShowingSampleData = false
+
+    private let repository: AdminRepository
+    private var pollingTask: Task<Void, Never>?
+
+    /// 30s, not the audited 5s. Nothing on this screen changes fast enough to
+    /// justify twelve requests a minute against a production server.
+    private let pollingInterval: Duration = .seconds(30)
+
+    public init(repository: AdminRepository? = nil) {
+        self.repository = repository ?? RepositoryFactory.make()
+
+        #if DEBUG
+        self.isShowingSampleData = (self.repository is SampleAdminRepository)
+        #endif
     }
-    
+
     deinit {
-        timer?.invalidate()
+        pollingTask?.cancel()
     }
-    
-    public func startLiveRefreshTimer() {
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.refreshLiveTelemetry()
+
+    // MARK: - Loading
+
+    public func load() async {
+        if metricsState.value == nil {
+            metricsState = .loading
+        }
+        await refresh()
+    }
+
+    /// Async, so SwiftUI's `.refreshable` keeps its spinner up until the work
+    /// finishes. The audited version passed a synchronous function, so the
+    /// gesture completed instantly and refreshed nothing. (Audit H-12.)
+    public func refresh() async {
+        do {
+            async let metrics = repository.fetchDashboardMetrics()
+            async let leads = repository.fetchRecentLeads(limit: 5)
+            async let bookings = repository.fetchRecentBookings(limit: 5)
+            async let calls = repository.fetchRecentCalls(limit: 5)
+
+            let (loadedMetrics, loadedLeads, loadedBookings, loadedCalls) =
+                try await (metrics, leads, bookings, calls)
+
+            metricsState = .loaded(loadedMetrics)
+            recentLeads = loadedLeads
+            recentBookings = loadedBookings
+            recentCalls = loadedCalls
+            lastUpdated = Date()
+        } catch let error as APIError {
+            metricsState = .failed(
+                error.localizedDescription,
+                isRetryable: error.isRetryable
+            )
+        } catch {
+            metricsState = .failed(error.localizedDescription, isRetryable: true)
+        }
+    }
+
+    // MARK: - Polling lifecycle
+
+    /// Starts refreshing on an interval.
+    ///
+    /// Tied to view lifecycle. The audited view models started repeating `Timer`s
+    /// in `init` and never stopped them: they fired every 3 and 5 seconds for the
+    /// entire process lifetime, including while backgrounded and while their tab
+    /// was offscreen. `deinit { timer?.invalidate() }` could not save it — the
+    /// run loop holds a strong reference to a scheduled timer, so `deinit` may
+    /// never run at all. (Audit H-11.)
+    public func startPolling() {
+        stopPolling()
+        pollingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: self?.pollingInterval ?? .seconds(30))
+                guard !Task.isCancelled else { return }
+                guard let self else { return }
+
+                // Skip polling on a constrained or expensive connection.
+                guard NetworkMonitor.shared.isConnected,
+                      !NetworkMonitor.shared.shouldDeferNonEssentialTraffic else { continue }
+
+                await self.refresh()
             }
         }
     }
-    
-    public func fetchDashboardData() {
-        isLoading = true
-        
-        // Mock data initialization matching live Ticketing-Info platform state
-        self.metrics = DashboardMetrics(
-            websiteStatus: .operational,
-            todayVisitors: 4120,
-            currentLiveVisitors: 52,
-            leadsCount: 148,
-            phoneCallsCount: 92,
-            emailClicksCount: 235,
-            bookingsCount: 42,
-            totalRevenue: 56490.00,
-            pendingRequests: 5,
-            recentMessagesCount: 18,
-            serverCPUUsage: 14.2,
-            serverMemoryUsage: 38.6,
-            serverUptimePercentage: 99.99
-        )
-        
-        self.recentLeads = [
-            Lead(customerName: "Sarah Jenkins", email: "s.jenkins@gmail.com", phone: "+1 (415) 892-1044", serviceType: .flight, destination: "London Heathrow (LHR)", travelDates: "Oct 12 - Oct 24", paxCount: 2, estimatedBudget: 2400.00, status: .new),
-            Lead(customerName: "Michael Chang", email: "m.chang@techcorp.com", phone: "+1 (650) 321-9981", serviceType: .hotel, destination: "Tokyo Disney Resort", travelDates: "Nov 01 - Nov 08", paxCount: 4, estimatedBudget: 4800.00, status: .quoteSent),
-            Lead(customerName: "David Miller", email: "dmiller@yahoo.com", phone: "+1 (707) 554-1234", serviceType: .cruise, destination: "Caribbean Royal Excursion", travelDates: "Dec 15 - Dec 22", paxCount: 2, estimatedBudget: 3500.00, status: .booked)
-        ]
-        
-        self.recentBookings = [
-            Booking(PNR: "TI-88921", customerName: "Emma Watson", customerEmail: "emma.w@outlook.com", serviceType: .flight, origin: "San Francisco (SFO)", destination: "Paris (CDG)", departureDate: Date().addingTimeInterval(86400 * 14), totalAmount: 1850.00, commissionAmount: 220.00, status: .confirmed),
-            Booking(PNR: "TI-99104", customerName: "Robert Vance", customerEmail: "vance.r@corp.org", serviceType: .vacationPackage, origin: "New York (JFK)", destination: "Honolulu (HNL)", departureDate: Date().addingTimeInterval(86400 * 20), totalAmount: 4200.00, commissionAmount: 510.00, status: .confirmed)
-        ]
-        
-        self.recentCalls = [
-            CallClick(phoneNumber: "+1 (707) 781-5595", pageUrl: "/flights/cheap-flights-to-london", userAgent: "iPhone iOS 18.1 Safari", location: "San Jose, California", isConvertedToLead: true),
-            CallClick(phoneNumber: "+1 (707) 781-5595", pageUrl: "/packages/hawaii-all-inclusive", userAgent: "Android 15 Chrome", location: "Dallas, Texas", isConvertedToLead: false)
-        ]
-        
-        isLoading = false
+
+    public func stopPolling() {
+        pollingTask?.cancel()
+        pollingTask = nil
     }
-    
-    public func refreshLiveTelemetry() {
-        let deltaVisitors = Int.random(in: -3...5)
-        let newLiveCount = max(10, self.metrics.currentLiveVisitors + deltaVisitors)
-        let updatedTotalVisitors = self.metrics.todayVisitors + max(0, deltaVisitors)
-        
-        self.metrics = DashboardMetrics(
-            websiteStatus: self.metrics.websiteStatus,
-            todayVisitors: updatedTotalVisitors,
-            currentLiveVisitors: newLiveCount,
-            leadsCount: self.metrics.leadsCount,
-            phoneCallsCount: self.metrics.phoneCallsCount,
-            emailClicksCount: self.metrics.emailClicksCount,
-            bookingsCount: self.metrics.bookingsCount,
-            totalRevenue: self.metrics.totalRevenue,
-            pendingRequests: self.metrics.pendingRequests,
-            recentMessagesCount: self.metrics.recentMessagesCount,
-            serverCPUUsage: Double.random(in: 12.0...24.0),
-            serverMemoryUsage: Double.random(in: 36.0...44.0),
-            serverUptimePercentage: 99.99,
-            lastUpdated: Date()
-        )
-        
-        let formatter = DateFormatter()
-        formatter.timeStyle = .medium
-        self.lastUpdatedText = formatter.string(from: Date())
+
+    // MARK: - Derived display values
+
+    public var lastUpdatedText: String {
+        guard let lastUpdated else { return "Not yet loaded" }
+        return Formatters.time(lastUpdated)
+    }
+
+    public var lastUpdatedAccessibilityText: String {
+        guard let lastUpdated else { return "Data not yet loaded" }
+        return "Last updated \(Formatters.relative(lastUpdated))"
     }
 }

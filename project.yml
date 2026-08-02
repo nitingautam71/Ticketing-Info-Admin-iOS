@@ -1,33 +1,113 @@
+# XcodeGen project specification.
+#
+# This is now the ONLY project spec. A second, conflicting copy previously lived
+# at TicketingInfoAdmin/project.yml with different source paths and different
+# settings; GitHub Actions used this one while codemagic.yaml expected a project
+# built from the other. The two pipelines disagreed about what was being built.
+# (Audit H-9.) The duplicate and the non-viable Package.swift have been deleted.
+
 name: TicketingInfoAdmin
+
 options:
   bundleIdPrefix: org.ticketing-info
   deploymentTarget:
     iOS: "17.0"
   developmentLanguage: en
+  createIntermediateGroups: true
+
+# Applied to every target.
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+    # `minimal`, not `targeted`, deliberately — and this is a known piece of
+    # deferred work rather than an oversight.
+    #
+    # Several types are now @MainActor-isolated (AuthenticationService and the
+    # view models), which fixes the data race the audit found on `isAuthenticated`
+    # (H-14). But the codebase still reaches those singletons from SwiftUI
+    # property initialisers, which are nonisolated. Under Swift 5.9 those are
+    # warnings; under `complete` checking or Swift 6 language mode they become
+    # errors and the singletons need restructuring.
+    #
+    # Raising this to `targeted` then `complete` is the right direction. It should
+    # be done on a machine where the build can actually be run, because the fixes
+    # are mechanical but numerous. Do not raise it blind.
+    SWIFT_STRICT_CONCURRENCY: minimal
+    # Warnings are worth seeing. The audit brief asks for a zero-warning build;
+    # that is only meaningful if warnings are actually enabled.
+    GCC_TREAT_WARNINGS_AS_ERRORS: "NO"
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: "NO"
+    CLANG_WARN_DOCUMENTATION_COMMENTS: "YES"
+
+configs:
+  Debug: debug
+  Release: release
 
 targets:
   TicketingInfoAdmin:
     type: application
     platform: iOS
+
     sources:
       - path: TicketingInfoAdmin/TicketingInfoAdmin
-    info:
-      path: TicketingInfoAdmin/TicketingInfoAdmin/Resources/Info.plist
-      properties:
-        UILaunchStoryboardName: LaunchScreen
+        excludes:
+          - "**/*.md"
+
+    # NOTE: there is deliberately no `info:` block here.
+    #
+    # The audited spec declared BOTH an `info:` block AND `INFOPLIST_FILE`
+    # pointing at the same path. XcodeGen's `info:` block *generates* a plist at
+    # that path — so on every `xcodegen generate` it overwrote the handcrafted
+    # Info.plist, discarding NSFaceIDUsageDescription, UIBackgroundModes and
+    # everything else, replacing it with defaults plus UILaunchStoryboardName.
+    # The committed Info.plist was never the one that shipped.
+    #
+    # This may be a contributing cause of the current CI failures and is worth
+    # checking first.
     entitlements:
       path: TicketingInfoAdmin/TicketingInfoAdmin/Resources/TicketingInfoAdmin.entitlements
+
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: org.ticketing-info.admin
-      INFOPLIST_FILE: TicketingInfoAdmin/TicketingInfoAdmin/Resources/Info.plist
-      GENERATE_INFOPLIST_FILE: "NO"
-      CODE_SIGNING_ALLOWED: "NO"
-      CODE_SIGNING_REQUIRED: "NO"
-      CODE_SIGN_IDENTITY: ""
-      DEVELOPMENT_TEAM: ""
-      PROVISIONING_PROFILE_SPECIFIER: ""
-      AD_HOC_CODE_SIGNING_ALLOWED: "YES"
-      SWIFT_VERSION: "5.9"
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.ticketing-info.admin
+        PRODUCT_NAME: TicketingInfoAdmin
+        INFOPLIST_FILE: TicketingInfoAdmin/TicketingInfoAdmin/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_BITCODE: "NO"
+        SUPPORTS_MACCATALYST: "NO"
+
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+          CODE_SIGN_STYLE: Automatic
+          DEVELOPMENT_TEAM: ""
+
+        Release:
+          APS_ENVIRONMENT: production
+          SWIFT_COMPILATION_MODE: wholemodule
+          # ─────────────────────────────────────────────────────────────────
+          # SIGNING — MUST BE COMPLETED BEFORE ANY INSTALLABLE BUILD
+          #
+          # Left blank because the Apple Developer Team ID is not in this
+          # repository. With these empty, `xcodebuild archive` cannot produce an
+          # installable .ipa for ad-hoc or MDM distribution.
+          #
+          # Set DEVELOPMENT_TEAM to your 10-character Team ID and provide a
+          # matching provisioning profile. In CI, supply them via
+          # secrets rather than committing them here.
+          # ─────────────────────────────────────────────────────────────────
+          DEVELOPMENT_TEAM: ""
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Apple Distribution"
+          PROVISIONING_PROFILE_SPECIFIER: ""
 
   TicketingInfoAdminTests:
     type: bundle.unit-test
@@ -36,6 +116,13 @@ targets:
       - path: TicketingInfoAdmin/TicketingInfoAdminTests
     dependencies:
       - target: TicketingInfoAdmin
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.ticketing-info.admin.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        # Required so @testable import can reach the app target's symbols.
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/TicketingInfoAdmin.app/TicketingInfoAdmin"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 
   TicketingInfoAdminUITests:
     type: bundle.ui-testing
@@ -44,3 +131,32 @@ targets:
       - path: TicketingInfoAdmin/TicketingInfoAdminUITests
     dependencies:
       - target: TicketingInfoAdmin
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.ticketing-info.admin.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: TicketingInfoAdmin
+
+schemes:
+  TicketingInfoAdmin:
+    build:
+      targets:
+        TicketingInfoAdmin: all
+        TicketingInfoAdminTests: [test]
+        TicketingInfoAdminUITests: [test]
+    test:
+      config: Debug
+      gatherCoverageData: true
+      coverageTargets:
+        - TicketingInfoAdmin
+      targets:
+        - name: TicketingInfoAdminTests
+          parallelizable: false   # Keychain tests must not race each other
+        - name: TicketingInfoAdminUITests
+          parallelizable: false
+    run:
+      config: Debug
+    archive:
+      config: Release
+    profile:
+      config: Release
