@@ -68,9 +68,32 @@ jobs:
           curl -fsSL -o xcodegen.zip \
             "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
           unzip -q xcodegen.zip
-          sudo mkdir -p /usr/local/bin
+          sudo mkdir -p /usr/local/bin /usr/local/share
           sudo cp -r xcodegen/bin/xcodegen /usr/local/bin/
-          sudo cp -r xcodegen/share /usr/local/share 2>/dev/null || true
+
+          # The SettingPresets directory is NOT optional, and getting this wrong
+          # is what broke every previous run.
+          #
+          # This was `cp -r xcodegen/share /usr/local/share 2>/dev/null || true`.
+          # Because /usr/local/share already exists, `cp -r` copies the source
+          # *into* it — landing the presets at /usr/local/share/share/xcodegen,
+          # which XcodeGen never looks at. It resolves presets relative to its
+          # own binary, at ../share/xcodegen/SettingPresets.
+          #
+          # Without them XcodeGen emits a project with no default build settings,
+          # so PRODUCT_NAME is empty on every target that does not set it by
+          # hand. Both test targets then build to the same empty path and the
+          # build dies with "Multiple commands produce .../PlugIns/.xctest".
+          # The `|| true` meant this failed silently and the damage only showed
+          # up two steps later as an unrelated-looking error.
+          sudo cp -r xcodegen/share/xcodegen /usr/local/share/
+
+          PRESETS=/usr/local/share/xcodegen/SettingPresets
+          if [ ! -d "$PRESETS" ]; then
+            echo "::error::XcodeGen SettingPresets missing at $PRESETS."
+            exit 1
+          fi
+          echo "SettingPresets installed: $(ls "$PRESETS" | tr '\n' ' ')"
           xcodegen --version
 
       - name: Generate Xcode project
@@ -219,7 +242,14 @@ jobs:
           curl -fsSL -o xcodegen.zip \
             "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
           unzip -q xcodegen.zip
+          sudo mkdir -p /usr/local/bin /usr/local/share
           sudo cp -r xcodegen/bin/xcodegen /usr/local/bin/
+          # This job previously installed the binary WITHOUT the presets at all,
+          # so it would have hit the same empty-PRODUCT_NAME failure as the build
+          # job the first time it was ever run. See the note in that job.
+          sudo cp -r xcodegen/share/xcodegen /usr/local/share/
+          [ -d /usr/local/share/xcodegen/SettingPresets ] || {
+            echo "::error::XcodeGen SettingPresets missing."; exit 1; }
 
       - name: Import signing assets
         env:

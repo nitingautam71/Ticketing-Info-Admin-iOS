@@ -20,6 +20,14 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    # Normally supplied by XcodeGen's SettingPresets. Stated explicitly so the
+    # build does not depend on those presets being installed correctly: when CI
+    # misplaced them, PRODUCT_NAME came out empty on both test targets, which
+    # made them build to the same path and fail the whole build with
+    # "Multiple commands produce .../PlugIns/.xctest". The app target set its
+    # own PRODUCT_NAME and so was the only one that survived, which made the
+    # failure look like a test-target problem rather than a missing-defaults one.
+    PRODUCT_NAME: $(TARGET_NAME)
     ENABLE_USER_SCRIPT_SANDBOXING: "YES"
     # `minimal`, not `targeted`, deliberately — and this is a known piece of
     # deferred work rather than an oversight.
