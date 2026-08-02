@@ -69,27 +69,38 @@ final class TicketingInfoAdminUITests: XCTestCase {
     /// blank window — which is what a crash on launch, or a routing change that
     /// leaves nothing presented, would produce.
     func testAppLaunchesIntoAKnownRootState() {
-        let unlock = app.buttons["Unlock with Face ID or passcode"]
-        let unlockTouchID = app.buttons["Unlock with Touch ID or passcode"]
-        let signOut = app.buttons["Sign out"]
+        XCTAssertTrue(
+            waitForRootState(timeout: 30),
+            "The app presented neither the lock screen nor the admin panel."
+        )
+    }
 
-        let reachedKnownState = expectation(description: "lock screen or admin panel")
+    // MARK: - Helpers
 
-        // Polled rather than waited on individually: which of these appears
-        // depends on whether the device can evaluate owner authentication, and
-        // waiting on the wrong one first would burn the whole timeout.
-        let deadline = Date().addingTimeInterval(15)
-        DispatchQueue.global().async {
-            while Date() < deadline {
-                if unlock.exists || unlockTouchID.exists || signOut.exists {
-                    reachedKnownState.fulfill()
-                    return
-                }
-                Thread.sleep(forTimeInterval: 0.5)
+    /// Waits for either root state.
+    ///
+    /// Which one appears depends on whether the device can evaluate owner
+    /// authentication — a real phone locks, a CI simulator with no passcode goes
+    /// straight to the panel — so both are polled rather than waited on in turn.
+    /// Waiting on the wrong one first would spend the entire timeout before ever
+    /// checking the other.
+    ///
+    /// Matches on accessibility *identifiers*. The unlock button's label
+    /// interpolates the enrolled biometry ("Face ID", "Touch ID", or
+    /// "Biometrics" when nothing is enrolled), so matching on the label made the
+    /// result depend on the hardware the test happened to run against.
+    @discardableResult
+    private func waitForRootState(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if app.buttons["adminPanel.signOut"].exists || app.buttons["appLock.unlock"].exists {
+                return true
             }
+            // waitForExistence doubles as the poll interval; it returns as soon
+            // as the element appears rather than sleeping the full second.
+            _ = app.buttons["adminPanel.signOut"].waitForExistence(timeout: 1)
         }
-
-        wait(for: [reachedKnownState], timeout: 20)
+        return false
     }
 
     // MARK: - Accessibility
@@ -101,22 +112,24 @@ final class TicketingInfoAdminUITests: XCTestCase {
     /// screen — the buttons inside a loaded web page are the remote site's, not
     /// this app's, and their labels are not ours to guarantee.
     func testAppChromeExposesAccessibilityLabels() {
-        let signOut = app.buttons["Sign out"]
-        let reload = app.buttons["Reload the admin panel"]
-        let unlock = app.buttons["Unlock with Face ID or passcode"]
-        let unlockTouchID = app.buttons["Unlock with Touch ID or passcode"]
+        XCTAssertTrue(
+            waitForRootState(timeout: 30),
+            "Neither the admin panel nor the lock screen appeared."
+        )
 
-        let panelReady = signOut.waitForExistence(timeout: 15)
+        let signOut = app.buttons["adminPanel.signOut"]
+        let reload = app.buttons["adminPanel.reload"]
+        let unlock = app.buttons["appLock.unlock"]
 
-        if panelReady {
-            XCTAssertTrue(reload.exists, "The reload control must be accessibility-labelled.")
-            XCTAssertFalse(signOut.label.isEmpty)
-            XCTAssertFalse(reload.label.isEmpty)
+        // Elements are located by identifier; it is the *label* being asserted
+        // on, since that is what VoiceOver actually announces.
+        if signOut.exists {
+            XCTAssertFalse(signOut.label.isEmpty, "Sign out exposes no accessibility label.")
+            XCTAssertTrue(reload.exists, "The reload control is missing from the panel.")
+            XCTAssertFalse(reload.label.isEmpty, "Reload exposes no accessibility label.")
         } else {
-            XCTAssertTrue(
-                unlock.exists || unlockTouchID.exists,
-                "Neither the admin panel nor the lock screen presented a labelled control."
-            )
+            XCTAssertTrue(unlock.exists)
+            XCTAssertFalse(unlock.label.isEmpty, "Unlock exposes no accessibility label.")
         }
     }
 }

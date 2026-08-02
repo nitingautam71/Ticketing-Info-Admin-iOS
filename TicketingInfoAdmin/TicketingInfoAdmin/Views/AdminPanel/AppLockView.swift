@@ -132,6 +132,12 @@ struct AppLockView: View {
                 .disabled(lock.isEvaluating)
                 .padding(.horizontal, 48)
                 .accessibilityLabel("Unlock with \(lock.biometricType.displayName) or passcode")
+                // The label interpolates the enrolled biometry, so it reads
+                // "Face ID" on a real phone but "Biometrics" on a simulator with
+                // nothing enrolled. UI tests match on this identifier instead —
+                // matching on the label made them depend on the hardware they
+                // happened to run against.
+                .accessibilityIdentifier("appLock.unlock")
             }
         }
         .task {

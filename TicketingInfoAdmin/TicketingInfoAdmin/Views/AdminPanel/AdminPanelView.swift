@@ -90,6 +90,7 @@ struct AdminPanelView: View {
                         Image(systemName: "rectangle.portrait.and.arrow.right")
                     }
                     .accessibilityLabel("Sign out")
+                    .accessibilityIdentifier("adminPanel.signOut")
                     .disabled(isSigningOut)
                 }
 
@@ -100,6 +101,7 @@ struct AdminPanelView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .accessibilityLabel("Reload the admin panel")
+                    .accessibilityIdentifier("adminPanel.reload")
                     .disabled(webModel.isLoading)
                 }
             }
