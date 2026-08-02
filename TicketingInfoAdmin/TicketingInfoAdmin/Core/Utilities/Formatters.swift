@@ -21,13 +21,47 @@ public enum Formatters {
     /// Abbreviated form for metric cards, where horizontal space is tight.
     /// `56490` becomes `$56.5K`.
     public static func compactCurrency(_ amount: Decimal, code: String) -> String {
-        let magnitude = abs(NSDecimalNumber(decimal: amount).doubleValue)
+        let value = NSDecimalNumber(decimal: amount).doubleValue
+        let magnitude = abs(value)
+
         guard magnitude >= 10_000 else {
             return amount.formatted(.currency(code: code).precision(.fractionLength(0)))
         }
-        return magnitude.formatted(
-            .currency(code: code).notation(.compactName).precision(.fractionLength(1))
+
+        // Scaled by hand rather than with `.notation(.compactName)`.
+        //
+        // That modifier does not exist on the currency format styles — it is
+        // declared on the plain `FloatingPointFormatStyle`/`IntegerFormatStyle`
+        // number styles only. The previous expression did not compile, which is
+        // one of the errors that surfaced the first time this project was ever
+        // built.
+        //
+        // The scaled amount is still formatted through `.currency`, so the
+        // symbol and its placement continue to come from the locale rather than
+        // being hardcoded. The magnitude suffix is appended in English, which is
+        // correct for this internal US-operator tool but is a localisation gap
+        // if that ever changes.
+        let divisor: Double
+        let suffix: String
+
+        switch magnitude {
+        case 1_000_000_000...:
+            divisor = 1_000_000_000
+            suffix = "B"
+        case 1_000_000...:
+            divisor = 1_000_000
+            suffix = "M"
+        default:
+            divisor = 1_000
+            suffix = "K"
+        }
+
+        // Divides `value`, not `magnitude`, so negative amounts keep their sign.
+        let scaled = Decimal(value / divisor)
+        let formatted = scaled.formatted(
+            .currency(code: code).precision(.fractionLength(1))
         )
+        return formatted + suffix
     }
 
     // MARK: Numbers
