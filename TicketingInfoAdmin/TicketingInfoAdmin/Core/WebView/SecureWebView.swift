@@ -116,8 +116,21 @@ public struct SecureWebView: UIViewRepresentable {
 
         func attach(to webView: WKWebView) {
             self.webView = webView
-            progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
-                Task { @MainActor in self?.model.estimatedProgress = view.estimatedProgress }
+
+            // Captures `model` rather than `[weak self]`.
+            //
+            // `self?.model` inside the nested `Task` is a reference to a captured
+            // `var` from concurrently-executing code, which is an error — the
+            // weak binding is mutable and the Task outlives the KVO callback.
+            // `model` is a `let` on a @MainActor class, so it is Sendable and
+            // safe to hand to the Task directly. No retain cycle: the coordinator
+            // owns the observation and the model, and the model owns neither.
+            let model = self.model
+            progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { view, _ in
+                // Read on the KVO thread so the WKWebView itself is never
+                // captured by the Task.
+                let progress = view.estimatedProgress
+                Task { @MainActor in model.estimatedProgress = progress }
             }
         }
 
