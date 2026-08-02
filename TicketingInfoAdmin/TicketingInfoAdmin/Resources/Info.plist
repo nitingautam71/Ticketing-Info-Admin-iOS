@@ -27,16 +27,28 @@
 	<!--
 		Usage descriptions.
 
-		NSCameraUsageDescription and NSPhotoLibraryUsageDescription have been
-		REMOVED. The audited plist declared both, but the only control that would
-		have used them — the "Scan Passport / Ticket" button — set a state
-		variable with nothing bound to it and did nothing. (Audit M-3.)
-		Declaring permissions an app never exercises is both a review flag and a
-		needless trust cost with the user. Reinstate them alongside a real
-		VisionKit implementation.
+		NSCameraUsageDescription and NSPhotoLibraryUsageDescription were removed
+		by the audit (M-3) because the only control that would have used them —
+		the "Scan Passport / Ticket" button — set a state variable bound to
+		nothing. That was correct at the time.
+
+		They are RESTORED now, for a different and real reason: the app hosts the
+		admin panel in a WKWebView, and any <input type="file"> on those pages
+		presents the system picker with "Take Photo" and "Photo Library" options.
+		Tapping either without the matching usage string does not degrade
+		gracefully — iOS terminates the app immediately. The permission is
+		exercised by the embedded panel rather than by native code, which is why
+		grepping the Swift sources for a camera API finds nothing.
+
+		Do not remove these again without first confirming the admin panel has no
+		file upload anywhere.
 	-->
 	<key>NSFaceIDUsageDescription</key>
-	<string>Face ID unlocks your saved admin session without re-entering your password.</string>
+	<string>Face ID unlocks the admin panel without re-entering your passcode.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Take photos to attach to bookings, leads, and other admin records.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Attach existing photos to bookings, leads, and other admin records.</string>
 
 	<!--
 		Background modes.

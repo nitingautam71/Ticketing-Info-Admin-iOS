@@ -111,11 +111,15 @@ public struct SecureWebView: UIViewRepresentable {
 
     // MARK: - Coordinator
 
-    public final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    public final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
 
         private let model: WebViewModel
         private var currentURL: URL
         private var lastReloadToken = 0
+
+        /// Where each in-flight download is being written. Keyed by object
+        /// identity because `WKDownload` is not `Hashable`.
+        private var downloadDestinations: [ObjectIdentifier: URL] = [:]
         private var progressObservation: NSKeyValueObservation?
         private weak var webView: WKWebView?
 
@@ -273,7 +277,36 @@ public struct SecureWebView: UIViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+
+            // Anything the browser cannot render itself — CSV and XLSX exports,
+            // PDFs served as attachments — becomes a download rather than a
+            // navigation. Without this branch WKWebView has nowhere to put the
+            // response and silently drops it, so an export button on the admin
+            // panel appears to do nothing at all.
+            if !navigationResponse.canShowMIMEType {
+                decisionHandler(.download)
+                return
+            }
+
             decisionHandler(.allow)
+        }
+
+        // MARK: - Downloads
+
+        public func webView(
+            _ webView: WKWebView,
+            navigationResponse: WKNavigationResponse,
+            didBecome download: WKDownload
+        ) {
+            download.delegate = self
+        }
+
+        public func webView(
+            _ webView: WKWebView,
+            navigationAction: WKNavigationAction,
+            didBecome download: WKDownload
+        ) {
+            download.delegate = self
         }
 
         // MARK: Navigation lifecycle
@@ -363,6 +396,91 @@ public struct SecureWebView: UIViewRepresentable {
                 UIApplication.shared.open(target)
             }
             return nil
+        }
+
+        // MARK: WKDownloadDelegate
+
+        /// Writes into a per-download directory under `tmp`.
+        ///
+        /// A unique subdirectory rather than a uniquified filename: two exports
+        /// of the same report keep their real names instead of becoming
+        /// `bookings-1.csv`, and `tmp` is reclaimed by the system so nothing
+        /// accumulates. The completion handler must be given a path that does
+        /// **not** already exist or the download fails outright.
+        public func download(
+            _ download: WKDownload,
+            decideDestinationUsing response: URLResponse,
+            suggestedFilename: String,
+            completionHandler: @escaping (URL?) -> Void
+        ) {
+            let filename = suggestedFilename.isEmpty ? "download" : suggestedFilename
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("downloads/\(UUID().uuidString)", isDirectory: true)
+
+            do {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true
+                )
+            } catch {
+                Self.logger.error("Could not create a download directory")
+                completionHandler(nil)
+                return
+            }
+
+            let destination = directory.appendingPathComponent(filename)
+            downloadDestinations[ObjectIdentifier(download)] = destination
+            completionHandler(destination)
+        }
+
+        public func downloadDidFinish(_ download: WKDownload) {
+            guard let location = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) else {
+                return
+            }
+
+            // Filename only — never the full path, which contains the container
+            // UUID, and never anything derived from the file's contents.
+            Self.logger.info(
+                "Download finished: \(location.lastPathComponent, privacy: .private)"
+            )
+
+            Task { @MainActor in
+                // The share sheet is the only route to Files, Mail, or another
+                // app. Without it the file lands in tmp and is unreachable.
+                guard let presenter = Self.topViewController() else { return }
+
+                let share = UIActivityViewController(
+                    activityItems: [location], applicationActivities: nil
+                )
+                // Required on iPad; the app supports that idiom, and an
+                // unanchored popover crashes there rather than degrading.
+                share.popoverPresentationController?.sourceView = presenter.view
+                share.popoverPresentationController?.sourceRect = CGRect(
+                    x: presenter.view.bounds.midX,
+                    y: presenter.view.bounds.midY,
+                    width: 0, height: 0
+                )
+                share.popoverPresentationController?.permittedArrowDirections = []
+
+                presenter.present(share, animated: true)
+            }
+        }
+
+        public func download(
+            _ download: WKDownload,
+            didFailWithError error: Error,
+            resumeData: Data?
+        ) {
+            downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+
+            let nsError = error as NSError
+            guard nsError.code != NSURLErrorCancelled else { return }
+
+            Self.logger.error(
+                "Download failed: \(nsError.code, privacy: .public)"
+            )
+            Task { @MainActor in
+                self.model.loadError = "The download could not be completed. Pull down to try again."
+            }
         }
 
         // MARK: JavaScript dialogs
