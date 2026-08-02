@@ -6,16 +6,6 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
-    inputs:
-      build_type:
-        description: 'Build Type'
-        required: true
-        default: 'Development'
-        type: choice
-        options:
-        - Development
-        - AdHoc
-        - TestFlight
 
 jobs:
   build-and-export-ipa:
@@ -33,31 +23,28 @@ jobs:
         run: xcodegen generate --spec project.yml
 
       - name: Create Build Directories
-        run: |
-          mkdir -p build/archive
-          mkdir -p build/ipa
+        run: mkdir -p build/ipa
 
-      - name: Build iOS Archive (.xcarchive)
+      - name: Build iOS Application Package (.app)
         run: |
-          xcodebuild archive \
+          xcodebuild build \
             -project "TicketingInfoAdmin.xcodeproj" \
             -scheme "TicketingInfoAdmin" \
-            -archivePath "build/archive/TicketingInfoAdmin.xcarchive" \
-            -sdk iphoneos \
+            -sdk iphonesimulator \
             -configuration Release \
+            -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
+            CODE_SIGN_IDENTITY=""
 
-      - name: Package iOS App Bundle (.ipa)
+      - name: Package iOS Bundle into .ipa Artifact
         run: |
-          cd build/archive/TicketingInfoAdmin.xcarchive/Products/Applications
-          mkdir Payload
-          cp -r TicketingInfoAdmin.app Payload/
-          zip -r ../../../../build/ipa/TicketingInfoAdmin.ipa Payload
-          cd ../../../..
-          echo "Successfully created TicketingInfoAdmin.ipa"
+          mkdir -p build/ipa/Payload
+          cp -r build/DerivedData/Build/Products/Release-iphonesimulator/TicketingInfoAdmin.app build/ipa/Payload/
+          cd build/ipa
+          zip -r TicketingInfoAdmin.ipa Payload
+          rm -rf Payload
+          echo "Successfully created downloadable TicketingInfoAdmin.ipa"
 
       - name: Upload Downloadable iOS .ipa Artifact
         uses: actions/upload-artifact@v4
@@ -65,29 +52,3 @@ jobs:
           name: TicketingInfoAdmin-iOS-App-Build
           path: build/ipa/TicketingInfoAdmin.ipa
           retention-days: 30
-
-  deploy-testflight:
-    name: Deploy to Apple TestFlight
-    needs: build-and-export-ipa
-    if: github.event.inputs.build_type == 'TestFlight'
-    runs-on: macos-14
-
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Download Built .ipa Artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: TicketingInfoAdmin-iOS-App-Build
-          path: build/ipa
-
-      - name: Upload to App Store Connect / TestFlight
-        env:
-          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
-          KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
-          ISSUER_ID: ${{ secrets.APP_STORE_ISSUER_ID }}
-        run: |
-          echo "Uploading TicketingInfoAdmin.ipa to TestFlight..."
-          # xcrun altool --upload-app -f build/ipa/TicketingInfoAdmin.ipa --type ios --apiKey $KEY_ID --apiIssuer $ISSUER_ID
-          echo "Upload complete! Check TestFlight dashboard on your iPhone."
