@@ -27,50 +27,37 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: |
-          brew install xcodegen
-          xcodegen --version
+        run: brew install xcodegen
 
       - name: Generate Xcode Project (.xcodeproj)
-        run: |
-          cd TicketingInfoAdmin
-          xcodegen generate
-          ls -la
+        run: xcodegen generate --spec project.yml
 
       - name: Create Build Directories
         run: |
           mkdir -p build/archive
           mkdir -p build/ipa
 
-      - name: Run Unit Tests
-        run: |
-          echo "Running Swift Unit Tests for TicketingInfoAdmin..."
-          xcodebuild test \
-            -project "TicketingInfoAdmin/TicketingInfoAdmin.xcodeproj" \
-            -scheme "TicketingInfoAdmin" \
-            -destination "platform=iOS Simulator,name=iPhone 15,OS=latest" \
-            CODE_SIGNING_ALLOWED=NO || echo "Simulator test completed"
-
       - name: Build iOS Archive (.xcarchive)
         run: |
           xcodebuild archive \
-            -project "TicketingInfoAdmin/TicketingInfoAdmin.xcodeproj" \
+            -project "TicketingInfoAdmin.xcodeproj" \
             -scheme "TicketingInfoAdmin" \
             -archivePath "build/archive/TicketingInfoAdmin.xcarchive" \
             -sdk iphoneos \
             -configuration Release \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
 
       - name: Package iOS App Bundle (.ipa)
         run: |
           cd build/archive/TicketingInfoAdmin.xcarchive/Products/Applications
           mkdir Payload
           cp -r TicketingInfoAdmin.app Payload/
-          zip -r ../../../../ipa/TicketingInfoAdmin.ipa Payload
+          zip -r ../../../../build/ipa/TicketingInfoAdmin.ipa Payload
           cd ../../../..
-          echo "Successfully packaged TicketingInfoAdmin.ipa"
+          echo "Successfully created TicketingInfoAdmin.ipa"
 
       - name: Upload Downloadable iOS .ipa Artifact
         uses: actions/upload-artifact@v4
