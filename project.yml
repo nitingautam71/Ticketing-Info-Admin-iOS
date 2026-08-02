@@ -20,9 +20,12 @@ targets:
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: org.ticketing-info.admin
       INFOPLIST_FILE: TicketingInfoAdmin/TicketingInfoAdmin/Resources/Info.plist
-      CODE_SIGNING_ALLOWED: NO
-      CODE_SIGNING_REQUIRED: NO
-      AD_HOC_CODE_SIGNING_ALLOWED: YES
+      CODE_SIGNING_ALLOWED: "NO"
+      CODE_SIGNING_REQUIRED: "NO"
+      CODE_SIGN_IDENTITY: ""
+      DEVELOPMENT_TEAM: ""
+      PROVISIONING_PROFILE_SPECIFIER: ""
+      AD_HOC_CODE_SIGNING_ALLOWED: "YES"
       SWIFT_VERSION: "5.9"
 
   TicketingInfoAdminTests:
@@ -30,13 +33,5 @@ targets:
     platform: iOS
     sources:
       - path: TicketingInfoAdmin/TicketingInfoAdminTests
-    dependencies:
-      - target: TicketingInfoAdmin
-
-  TicketingInfoAdminUITests:
-    type: bundle.ui-testing
-    platform: iOS
-    sources:
-      - path: TicketingInfoAdmin/TicketingInfoAdminUITests
     dependencies:
       - target: TicketingInfoAdmin

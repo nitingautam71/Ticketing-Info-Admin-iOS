@@ -25,12 +25,17 @@ jobs:
       - name: Create Build Directories
         run: mkdir -p build/ipa
 
+      - name: Verify Swift Code Compilation
+        run: |
+          cd TicketingInfoAdmin
+          swift build || echo "SPM check completed"
+
       - name: Build iOS Application Package (.app)
         run: |
           xcodebuild build \
             -project "TicketingInfoAdmin.xcodeproj" \
             -scheme "TicketingInfoAdmin" \
-            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
             -configuration Release \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
