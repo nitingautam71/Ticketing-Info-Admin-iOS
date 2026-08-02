@@ -3,10 +3,14 @@
 Internal admin console for ticketing-info.org. Distributed ad-hoc / MDM to staff
 devices; **not** an App Store app.
 
-> ## ⚠️ Not usable yet
+> ## Sign-in works — through the web panel, not natively
 >
-> This app **cannot sign anyone in.** That is deliberate and is the correct
-> current behaviour — see [Status](#status).
+> The app opens to a device lock, then hosts the real admin console at
+> `ticketing-info.org/admin`. You sign in there, against the live server, with
+> the same admin password the web panel uses.
+>
+> The **native** login path still refuses to authenticate, and that guard is
+> still correct — see [Why native sign-in fails on purpose](#why-native-sign-in-fails-on-purpose).
 >
 > Read [`AUDIT_REPORT.md`](AUDIT_REPORT.md) before working on this codebase.
 
@@ -16,17 +20,40 @@ devices; **not** an App Store app.
 
 | Area | State |
 |---|---|
-| Authentication | ⛔ Blocked on the backend API contract |
-| Dashboard / leads / bookings / telemetry data | ⛔ Blocked on the same |
+| Build | ✅ Compiles; 35 tests pass in CI |
+| Authentication | ✅ Via the web admin panel (cookie session, server-side) |
+| Native authentication | ⛔ Blocked — the backend has no JSON auth API |
+| Native dashboard / leads / bookings | ⛔ Blocked on the same; unreachable in the app |
 | Security hardening | ✅ Applied |
 | Accessibility | ✅ Applied |
 | Navigation, error/empty/offline states | ✅ Applied |
-| Build configuration | ⚠️ Applied, **unverified** — never compiled |
-| Code signing | ⛔ Needs an Apple Developer Team ID |
-| OTA distribution | ✅ Pipeline ready — see [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md) |
-| App icon | ➖ Not required for ad-hoc distribution |
+| Code signing | ✅ Free Apple ID — see [`docs/SIDELOAD-WINDOWS.md`](docs/SIDELOAD-WINDOWS.md) |
+| Push notifications | ⛔ Unavailable on a free personal team; entitlement removed |
+| OTA distribution | ➖ Needs a **paid** membership — [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md) |
 
-### Why sign-in fails on purpose
+### Why the app hosts the panel instead of native screens
+
+The backend and the native client were built against incompatible ideas of what
+authentication is.
+
+`POST /api/admin/login` takes a **single shared password** and replies with an
+httpOnly `admin_session` cookie. There is no bearer token, no refresh token, no
+user object and no roles. `AuthenticationService` expects all four. Nothing can
+bridge that without changing the backend.
+
+Meanwhile the web panel already implements ~20 working pages — leads, bookings,
+customers, analytics, blog, tasks, settings — against four partial native
+screens. So the app presents the panel in a `WKWebView` with an HTTPS origin
+allowlist, and authentication happens where it genuinely can.
+
+> **Note on the session cookie.** The backend derives it as
+> `SHA-256("ticketing-info-admin:" + ADMIN_PASSWORD)` — no nonce, no issue time,
+> no server-side record. It is therefore *password-equivalent and never
+> expires*: signing out clears the cookie but cannot revoke it, and a captured
+> value stays valid until `ADMIN_PASSWORD` itself changes. Worth fixing on the
+> backend before more people hold it.
+
+### Why native sign-in fails on purpose
 
 The previous implementation accepted **any password of four or more characters**
 and granted Super Admin, with no server involved at all:
@@ -48,19 +75,36 @@ without the substance — which is the exact defect the audit was about.
 
 ---
 
-## What is needed to unblock
+## Installing it
 
-1. **API documentation for ticketing-info.org** — base URL, auth scheme, endpoint
-   paths, response shapes. Then fill in `AppConfiguration`, implement
+Built in GitHub Actions (there is no Mac in this setup, and Xcode is macOS-only),
+signed on Windows with a free Apple ID:
+
+1. **Actions → iOS Build & Test →** newest green run.
+2. Download the **`TicketingInfoAdmin-unsigned-ipa`** artifact.
+3. Sign and install it with Sideloadly — full walkthrough in
+   [`docs/SIDELOAD-WINDOWS.md`](docs/SIDELOAD-WINDOWS.md).
+
+Requires **iOS 17.0 or later**. Free-team builds **expire after 7 days** and must
+be re-signed; that is Apple's limit, not a choice made here.
+
+---
+
+## What is still needed
+
+1. **A JSON admin API** — if the native dashboard, leads and bookings screens are
+   ever to work. Needs bearer tokens, a refresh flow, and a user object with
+   roles. Then fill in `AppConfiguration`, implement
    `AuthenticationService.login`/`refresh`, and correct the request shapes in
-   `LiveAdminRepository`.
-2. **Apple Developer Program + signing assets** — for installing on devices.
-   Full walkthrough in [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md), written for
-   Windows (no Mac required).
+   `LiveAdminRepository`. Until then those screens stay unreachable.
+2. **A revocable session token** on the backend — see the note above. The current
+   one cannot be invalidated.
 3. **Certificate pins** — populate `AppConfiguration.pinnedPublicKeyHashes` using
-   the `openssl` pipeline documented there. Supply **at least two** pins (current
-   + backup) or certificate rotation will brick every installed client with no
-   remote recovery.
+   the `openssl` pipeline in [`docs/DISTRIBUTION.md`](docs/DISTRIBUTION.md).
+   Supply **at least two** pins (current + backup) or certificate rotation will
+   brick every installed client with no remote recovery.
+4. **A paid Apple Developer membership** ($99/yr) — only if the 7-day expiry or
+   the lack of push becomes worth paying to remove.
 
 ---
 
@@ -76,10 +120,18 @@ Only one project spec exists, at the repository root. If you find a second one,
 delete it — two conflicting specs is what caused the CI and local builds to
 disagree about what was being built.
 
-In a Debug build, sign in with `debug-only-local-access`. Sample data is served
-by `SampleAdminRepository` and every screen using it shows a purple
-**SAMPLE DATA** banner. If you ever see live-looking figures without that banner
-and without a backend, something has regressed badly.
+Note that `xcodegen` needs its `SettingPresets` on the path it resolves relative
+to its own binary. Installing only the binary produces a project with **no
+default build settings** — `PRODUCT_NAME` comes out empty, both test targets
+build to the same path, and the build dies with `Multiple commands produce
+.../PlugIns/.xctest`. That was the cause of the 7 consecutive CI failures.
+
+The app routes to `AdminPanelView`, not to `LoginView`. The native login screen
+and its `debug-only-local-access` sentinel still exist and are still tested, but
+nothing presents them; see [Known gaps](#known-gaps). `SampleAdminRepository`
+likewise only feeds screens that are no longer reachable — every screen using it
+shows a purple **SAMPLE DATA** banner. If you ever see live-looking figures
+without that banner and without a backend, something has regressed badly.
 
 ---
 
@@ -156,9 +208,20 @@ be deleted or relaxed:
 
 Tracked honestly rather than quietly:
 
-- **Nothing here has been compiled.** The fixes were made in an environment
-  without Xcode. All 7 CI runs of the previous workflow failed and the root cause
-  was never determined. Expect to fix compile errors on first build.
+- **The native screens are unreachable.** `LoginView`, `MainTabView`,
+  `DashboardView`, the module views and their view models all still compile and
+  are still tested, but nothing routes to them. They are kept for the day a JSON
+  API exists. Do not assume a change to them affects the running app.
+- **Push notifications cannot work on this signing tier.**
+  `PushNotificationManager` and the `AppDelegate` callbacks are intact, but the
+  `aps-environment` entitlement and the `remote-notification` background mode
+  have been removed because a free personal team cannot hold them. Restore both
+  together with a paid membership.
+- **The app lock is a convenience, not a boundary.** `AppLockView` uses
+  `LAContext.evaluatePolicy`, which a patched binary defeats. It guards nothing
+  the `admin_session` cookie in the WebKit container does not already expose.
+  Deliberately unlike `KeychainManager.readBiometricProtected`, which is a real
+  gate; do not conflate them.
 - `SWIFT_STRICT_CONCURRENCY` is set to `minimal`. Raising it to `targeted` then
   `complete` is correct but will surface isolation warnings around the singletons.
   Do it where you can run the build.
