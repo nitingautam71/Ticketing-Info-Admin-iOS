@@ -31,26 +31,43 @@ struct TicketingInfoAdminApp: App {
 
 /// Root routing.
 ///
-/// The audited version called `authService.checkStoredSession()` from `.onAppear`
-/// on every appearance, on top of the call already made in the service's `init`.
-/// Session restoration now happens once, in the service, and this view only
-/// reflects the result — including a distinct restoring state so the login screen
-/// does not flash before a valid session is recognised.
+/// Routes to the web admin panel behind a device-local lock.
+///
+/// The previous route — `LoginView` → `AuthenticationService` → `MainTabView` —
+/// is retained in the codebase but no longer reachable, because it cannot
+/// succeed. `AuthenticationService.login` throws `.backendNotConfigured` in
+/// Release by design, and that guard is correct: the backend has no JSON auth
+/// API to talk to. It authenticates with a single shared password at
+/// `POST /api/admin/login` and replies with an httpOnly `admin_session` cookie —
+/// no bearer token, no refresh token, no user object.
+///
+/// So authentication is delegated to the panel itself, where it happens against
+/// the live server. Note what this deliberately does **not** do: set
+/// `isBackendConfigured = true`. That flag still means "a JSON API exists", it is
+/// still false, and the native path still refuses to fake a session.
 struct RootView: View {
 
     @EnvironmentObject private var authService: AuthenticationService
+    @StateObject private var lock = AppLockManager()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
-            if authService.isRestoringSession {
-                LaunchPlaceholderView()
-            } else if authService.isAuthenticated {
-                MainTabView()
+            if lock.isUnlocked {
+                AdminPanelView()
             } else {
-                LoginView()
+                AppLockView(lock: lock)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: authService.isAuthenticated)
+        .animation(.easeInOut(duration: 0.2), value: lock.isUnlocked)
+        .onChange(of: scenePhase) { _, phase in
+            // Re-lock on the way out, not on the way back: doing it on
+            // `.active` would race the unlock prompt and immediately re-lock
+            // the app the user just unlocked.
+            if phase == .background {
+                lock.lock()
+            }
+        }
     }
 }
 

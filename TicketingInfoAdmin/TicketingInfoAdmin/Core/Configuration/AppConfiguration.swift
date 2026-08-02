@@ -22,6 +22,43 @@ public enum AppConfiguration {
     ///   See `AUDIT_REPORT.md` §12.
     public static let apiPathPrefix = "/api/admin/v1"
 
+    // MARK: - Admin panel (web)
+
+    /// The web admin console, which is what this app actually presents.
+    ///
+    /// The native screens in `Views/Dashboard` and `Views/Modules` are retained
+    /// but unreachable: they depend on a JSON admin API that does not exist. The
+    /// real backend exposes a **cookie-session** admin panel — `POST
+    /// /api/admin/login` takes a single shared password and sets an httpOnly
+    /// `admin_session` cookie, with no bearer token, no refresh token and no user
+    /// object. That is incompatible with `AuthenticationService`'s OAuth2-shaped
+    /// model, so authentication is delegated to the panel itself, where it
+    /// genuinely happens against the live server.
+    ///
+    /// Requesting `/admin` unauthenticated redirects to `/admin/login`, so this
+    /// single entry point covers both the signed-in and signed-out cases.
+    public static let adminPanelPath = "/admin"
+
+    /// Sign-out. A GET that clears the `admin_session` cookie and redirects to
+    /// the login page.
+    ///
+    /// - Warning: This expires the *cookie*, not the *session*. The backend
+    ///   derives the token as `SHA-256("ticketing-info-admin:" + ADMIN_PASSWORD)`
+    ///   with no nonce, issue time, or server-side record, so the same value is
+    ///   valid forever and is accepted again if replayed. It is password-
+    ///   equivalent. Signing out does not revoke it, and it only stops being
+    ///   valid when `ADMIN_PASSWORD` itself is changed. Treat a captured cookie
+    ///   as a compromised password.
+    public static let adminLogoutPath = "/admin/logout"
+
+    public static var adminPanelURL: URL {
+        baseURL.appendingPathComponent(adminPanelPath)
+    }
+
+    public static var adminLogoutURL: URL {
+        baseURL.appendingPathComponent(adminLogoutPath)
+    }
+
     /// Hosts the embedded `WKWebView` is permitted to navigate to.
     ///
     /// Anything not on this list is handed to Safari, where the user can see a

@@ -162,16 +162,26 @@ jobs:
           # `tee` cannot create intermediate directories; without this the build
           # step fails on its own logging rather than on the build.
           mkdir -p build
+          # Ad-hoc signed ("-"), not CODE_SIGNING_ALLOWED=NO.
+          #
+          # Disabling signing entirely embeds no entitlements, so the app has no
+          # application-identifier and every Keychain call fails with
+          # errSecMissingEntitlement (-34018) — which is what made 7 of the 35
+          # tests fail once the build finally got far enough to run them. Ad-hoc
+          # signing costs nothing on the simulator, needs no certificate or team,
+          # and gives the Keychain the identity it requires.
           xcodebuild build-for-testing \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -configuration Debug \
             -destination "id=${{ steps.destination.outputs.udid }}" \
             -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=YES \
             CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
             | tee build/build.log
 
@@ -184,10 +194,12 @@ jobs:
             -destination "id=${{ steps.destination.outputs.udid }}" \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=YES \
             CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             | tee build/test.log
 
       - name: Surface compiler warnings
@@ -207,6 +219,126 @@ jobs:
           path: |
             build/*.log
             build/TestResults.xcresult
+          retention-days: 14
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Unsigned device IPA, for sideloading from Windows.
+  #
+  # This is the job to use with a FREE Apple ID. A free personal team cannot
+  # produce a distribution certificate or an ad-hoc provisioning profile, so the
+  # archive-for-distribution job below — and every OTA instruction in
+  # docs/DISTRIBUTION.md — is unreachable without a paid membership.
+  #
+  # Instead this archives unsigned and wraps the .app in the Payload/ layout that
+  # makes a .ipa. Sideloadly (or AltStore) then applies the signature on the
+  # Windows side using the Apple ID, which is the only signing route a free team
+  # has. Signing here would simply be replaced.
+  #
+  # Runs on every push so an installable artifact always exists.
+  # ───────────────────────────────────────────────────────────────────────────
+  unsigned-ipa:
+    name: Unsigned IPA (sideload)
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          set -o pipefail
+          XCODEGEN_VERSION="2.42.0"
+          curl -fsSL -o xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q xcodegen.zip
+          sudo mkdir -p /usr/local/bin /usr/local/share
+          sudo cp -r xcodegen/bin/xcodegen /usr/local/bin/
+          sudo cp -r xcodegen/share/xcodegen /usr/local/share/
+          [ -d /usr/local/share/xcodegen/SettingPresets ] || {
+            echo "::error::XcodeGen SettingPresets missing."; exit 1; }
+
+      - name: Generate project
+        run: |
+          set -o pipefail
+          xcodegen generate --spec project.yml
+
+      - name: Archive unsigned (device)
+        run: |
+          set -o pipefail
+          mkdir -p build
+          # 'generic/platform=iOS' is a DEVICE destination. Building against the
+          # simulator here would produce an x86_64/arm64-simulator binary that
+          # cannot install on a phone — the mistake the guard below exists for.
+          xcodebuild archive \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/TicketingInfoAdmin.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            | tee build/archive.log
+
+      - name: Wrap as .ipa
+        run: |
+          set -o pipefail
+          APP="build/TicketingInfoAdmin.xcarchive/Products/Applications/TicketingInfoAdmin.app"
+          [ -d "$APP" ] || { echo "::error::No .app in the archive."; exit 1; }
+
+          # A .ipa is just a zip with the .app under a top-level Payload/
+          # directory. `xcodebuild -exportArchive` cannot be used: it insists on
+          # a signing identity, which is exactly what we do not have.
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          (cd build/ipa && zip -qry TicketingInfoAdmin-unsigned.ipa Payload)
+          rm -rf build/ipa/Payload
+
+          ls -lh build/ipa/
+
+      - name: Verify it is a device build
+        run: |
+          set -o pipefail
+          BINARY="build/TicketingInfoAdmin.xcarchive/Products/Applications/TicketingInfoAdmin.app/TicketingInfoAdmin"
+          lipo -info "$BINARY"
+
+          if lipo -info "$BINARY" | grep -qi "x86_64"; then
+            echo "::error::Contains a simulator (x86_64) slice — will not install on a phone."
+            exit 1
+          fi
+          if ! lipo -info "$BINARY" | grep -qi "arm64"; then
+            echo "::error::No arm64 slice — not a device build."
+            exit 1
+          fi
+
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            "build/TicketingInfoAdmin.xcarchive/Products/Applications/TicketingInfoAdmin.app/Info.plist")
+          echo "Device build verified — version ${VERSION}, unsigned."
+
+          {
+            echo "### Unsigned IPA ready"
+            echo ""
+            echo "Download the \`TicketingInfoAdmin-unsigned-ipa\` artifact, unzip it,"
+            echo "and sideload \`TicketingInfoAdmin-unsigned.ipa\` with Sideloadly."
+            echo "See \`docs/SIDELOAD-WINDOWS.md\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: TicketingInfoAdmin-unsigned-ipa
+          path: build/ipa/*.ipa
+          retention-days: 30
+
+      - name: Upload archive log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-ipa-logs
+          path: build/*.log
           retention-days: 14
 
   # ───────────────────────────────────────────────────────────────────────────

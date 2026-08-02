@@ -41,20 +41,20 @@
 	<!--
 		Background modes.
 
-		"fetch" has been REMOVED. It was declared with no BGTaskScheduler
-		registration and no performFetchWithCompletionHandler implementation
-		anywhere in the codebase. Declaring an unused background mode is a
-		Guideline 2.5.4 rejection and, on a non-App-Store build, simply wastes
-		system resources. (Audit H-4.)
+		The whole UIBackgroundModes array has now been REMOVED.
 
-		"remote-notification" is retained because PushNotificationManager now
-		registers a device token with the backend and AppDelegate implements
-		didReceiveRemoteNotification. Remove it too if silent push is not used.
+		"fetch" went earlier: declared with no BGTaskScheduler registration and
+		no performFetchWithCompletionHandler anywhere in the codebase. (Audit H-4.)
+
+		"remote-notification" has now gone too. It is not a code problem —
+		PushNotificationManager and AppDelegate do implement their side — but this
+		build is signed by a FREE Apple ID personal team, which cannot be granted
+		push entitlements by Apple at any point. Declaring a background mode whose
+		entitlement the signing identity is incapable of holding leaves a
+		permanently dead capability in the binary. The matching `aps-environment`
+		entitlement has been removed for the same reason; restore the two together
+		if a paid membership is obtained.
 	-->
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>remote-notification</string>
-	</array>
 
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>

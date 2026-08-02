@@ -3,34 +3,33 @@
 <plist version="1.0">
 <dict>
 	<!--
-		APS environment.
+		Intentionally empty. This build targets a FREE Apple ID personal team,
+		which cannot sign the entitlements previously declared here.
 
-		Was hardcoded to "production" while every build was an unsigned
-		development build, guaranteeing a token/environment mismatch and
-		silently undeliverable pushes. (Audit H-8.)
+		REMOVED: aps-environment
+		Free personal teams have no push capability at all — Apple will not issue
+		an App ID with Push Notifications enabled, so signing a binary that
+		requests `aps-environment` fails with a provisioning profile mismatch.
+		This is not the milder "token is undeliverable" problem the audit noted
+		(H-8); the app does not install. UIBackgroundModes/remote-notification
+		has been dropped from Info.plist for the same reason. Restore both
+		together if a paid membership is obtained.
 
-		$(APS_ENVIRONMENT) is set per-configuration in project.yml:
-		Debug -> development, Release -> production.
-	-->
-	<key>aps-environment</key>
-	<string>$(APS_ENVIRONMENT)</string>
+		REMOVED: keychain-access-groups
+		This named $(AppIdentifierPrefix)org.ticketing-info.admin. Sideloading
+		re-signs under a different team prefix, and usually a different bundle
+		identifier, so a hardcoded group stops matching the identity actually
+		signing the binary — and every Keychain call then fails with
+		errSecMissingEntitlement (-34018). The app only ever used its own default
+		access group, which signing grants automatically and which requires no
+		declaration, so nothing is lost.
 
-	<key>keychain-access-groups</key>
-	<array>
-		<string>$(AppIdentifierPrefix)org.ticketing-info.admin</string>
-	</array>
+		The -34018 failures seen in CI's Keychain tests are the same condition
+		from the other direction: unsigned simulator builds carry no entitlements
+		at all.
 
-	<!--
-		"com.apple.developer.activity-visibility" has been REMOVED.
-
-		It is not a valid Apple entitlement key. It appears to have been intended
-		for Live Activities, which require no entitlement at all — only
-		NSSupportsLiveActivities in Info.plist plus a widget extension target,
-		neither of which existed. The LiveActivityManager it was added for was
-		never called from anywhere in the app and has been deleted. (Audit M-2.)
-
-		An unrecognised entitlement key causes provisioning profile mismatches at
-		signing time, so this may be implicated in the current CI failures.
+		"com.apple.developer.activity-visibility" was removed earlier and should
+		not come back — it is not a valid Apple entitlement key. (Audit M-2.)
 	-->
 </dict>
 </plist>

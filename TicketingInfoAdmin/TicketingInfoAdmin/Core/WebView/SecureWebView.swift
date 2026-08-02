@@ -35,9 +35,19 @@ public struct SecureWebView: UIViewRepresentable {
     public let url: URL
     @ObservedObject public var model: WebViewModel
 
-    public init(url: URL, model: WebViewModel) {
+    /// Whether cookies survive app relaunch.
+    ///
+    /// Defaults to `false`, which keeps the original ephemeral behaviour for the
+    /// embedded modules. The admin panel opts in: its `admin_session` cookie
+    /// *is* the session, so an ephemeral store would force a fresh password
+    /// entry on every cold launch. Sign-out clears this store explicitly rather
+    /// than relying on process lifetime to do it.
+    public let persistsSession: Bool
+
+    public init(url: URL, model: WebViewModel, persistsSession: Bool = false) {
         self.url = url
         self.model = model
+        self.persistsSession = persistsSession
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -47,10 +57,16 @@ public struct SecureWebView: UIViewRepresentable {
     public func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
 
-        // Ephemeral store: nothing survives the session, and logout cannot leave
-        // recoverable cookies behind. `AuthenticationService.logout()` also clears
-        // the default store for anything written by earlier builds. (Audit C-6c.)
-        configuration.websiteDataStore = .nonPersistent()
+        // Ephemeral by default: nothing survives the session, and logout cannot
+        // leave recoverable cookies behind. `AuthenticationService.logout()` also
+        // clears the default store for anything written by earlier builds.
+        // (Audit C-6c.)
+        //
+        // The admin panel sets `persistsSession` and uses the default (on-disk)
+        // store, because there the cookie is the session. Both sign-out paths
+        // clear it: `AdminPanelView` hits /admin/logout so the server drops it
+        // too, then wipes the store locally.
+        configuration.websiteDataStore = persistsSession ? .default() : .nonPersistent()
         configuration.allowsInlineMediaPlayback = true
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.mediaTypesRequiringUserActionForPlayback = .all
