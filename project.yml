@@ -20,6 +20,7 @@ targets:
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: org.ticketing-info.admin
       INFOPLIST_FILE: TicketingInfoAdmin/TicketingInfoAdmin/Resources/Info.plist
+      GENERATE_INFOPLIST_FILE: "NO"
       CODE_SIGNING_ALLOWED: "NO"
       CODE_SIGNING_REQUIRED: "NO"
       CODE_SIGN_IDENTITY: ""
@@ -33,5 +34,13 @@ targets:
     platform: iOS
     sources:
       - path: TicketingInfoAdmin/TicketingInfoAdminTests
+    dependencies:
+      - target: TicketingInfoAdmin
+
+  TicketingInfoAdminUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: TicketingInfoAdmin/TicketingInfoAdminUITests
     dependencies:
       - target: TicketingInfoAdmin

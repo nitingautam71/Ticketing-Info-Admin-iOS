@@ -25,11 +25,6 @@ jobs:
       - name: Create Build Directories
         run: mkdir -p build/ipa
 
-      - name: Verify Swift Code Compilation
-        run: |
-          cd TicketingInfoAdmin
-          swift build || echo "SPM check completed"
-
       - name: Build iOS Application Package (.app)
         run: |
           xcodebuild build \
@@ -40,7 +35,8 @@ jobs:
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" \
+            COMPILER_INDEX_STORE_ENABLE=NO
 
       - name: Package iOS Bundle into .ipa Artifact
         run: |
